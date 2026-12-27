@@ -36,7 +36,7 @@ PyQt6 and numpy are installed for you, into a virtual environment of their own. 
 ## Install
 
 ```bash
-git clone https://github.com/Zivi-kde/clawd-on-kde.git
+git clone https://github.com/Zivi-KDE/clawd-on-kde.git
 cd clawd-on-kde
 ./install.sh
 ```

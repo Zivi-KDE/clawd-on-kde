@@ -109,7 +109,7 @@ scene, the event, the session ID and the time.
 ## Good to know
 
 - **KDE Plasma on Wayland only.** On other desktops he may not stay on top or end up in the wrong place.
-- **The menu and the code comments are in German.** A translation would be a welcome pull request.
+- **The menu is in English or German,** depending on your system language. The code comments are in German.
 - **There is one Clawd at a time.** With several sessions he shows whatever happened last, and leaves with the session
   that brought him.
 - **He needs some CPU.** At size 500 in his menu it is 6 to 8 % of one core, at full screen height 18 to 32 %

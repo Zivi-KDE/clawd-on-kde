@@ -32,4 +32,5 @@ more room above the scene (`ABOVE`), and `scenes.ts` exports three more names.
    `him({ look, left, right, squash, ex, ey })` draws Clawd, `r(x, y, width, height, colour)` draws a rectangle.
    With `loop: 12` it repeats from the twelfth tenth of a second on.
 2. Build the file (see above).
-3. Add the name to `MENU` in `overlay.py`. If Clawd should play it on his own, return the name from `pick` in `hook.py`.
+3. Add the name to `MENU` in `overlay.py`, with an English and a German label. If Clawd should play it on his own, return
+   the name from `pick` in `hook.py`.

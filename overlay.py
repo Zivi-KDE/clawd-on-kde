@@ -21,7 +21,7 @@ from pathlib import Path
 os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")  # numpy startet sonst einen Thread je Kern
 
 import numpy as np
-from PyQt6.QtCore import QEvent, QObject, QPoint, QPointF, QRect, QRectF, QSocketNotifier, Qt, QTimer, pyqtSlot
+from PyQt6.QtCore import QEvent, QLocale, QObject, QPoint, QPointF, QRect, QRectF, QSocketNotifier, Qt, QTimer, pyqtSlot
 from PyQt6.QtDBus import QDBus, QDBusConnection, QDBusMessage
 from PyQt6.QtGui import QAction, QColor, QImage, QLinearGradient, QPainter, QRegion
 from PyQt6.QtWidgets import QApplication, QMenu, QToolTip, QWidget
@@ -34,7 +34,12 @@ CONFIG_FILE = BASE_DIR / "config.json"
 RUNTIME_DIR = os.environ.get("XDG_RUNTIME_DIR") or "/tmp"  # wie in hook.py
 STATE_FILE = Path(os.environ.get("CLAWD_STATE") or f"{RUNTIME_DIR}/clawd-overlay-state.json")
 TITLE = "Clawd Overlay"
-HELP = "Clawd: Ziehen = Bewegen | Mausrad = Größe | Rechtsklick = Menü"
+# Alle sichtbaren Texte stehen als Paar da: englisch, deutsch. Deutsch spricht er nur, wenn das System es auch tut.
+IS_GERMAN = next((name for name in QLocale.system().uiLanguages() if name in ("en", "de")), "en") == "de"
+HELP = (
+    "Clawd: drag = move | scroll = resize | right-click = menu",
+    "Clawd: Ziehen = Bewegen | Mausrad = Größe | Rechtsklick = Menü",
+)
 
 MIN_SIZE = 60
 MAX_SIZE = 8000  # nur ein Schutz: Schluss ist schon, wenn er selbst so hoch ist wie der Bildschirm
@@ -76,35 +81,85 @@ THEN = dict.fromkeys(
     ("letter-in", "letter-out", "plane", "screens", "background", "oops", "passed", "rocket", "failed"), "thinking-again"
 )
 MENU = [
-    ("Bei der Arbeit", {
-        "thinking": "Denkt nach", "thinking-again": "Denkt am Schreibtisch", "command": "Tippt einen Befehl",
-        "edit": "Ändert Code", "read": "Liest", "web": "Surft im Web", "reply": "Schreibt eine Antwort",
-        "agents": "Helfer arbeiten mit", "compact": "Presst das Gespräch zusammen", "background": "Befehl läuft im Hintergrund",
+    (("At work", "Bei der Arbeit"), {
+        "thinking": ("Thinks", "Denkt nach"),
+        "thinking-again": ("Thinks at his desk", "Denkt am Schreibtisch"),
+        "command": ("Types a command", "Tippt einen Befehl"),
+        "edit": ("Edits code", "Ändert Code"),
+        "read": ("Reads", "Liest"),
+        "web": ("Browses the web", "Surft im Web"),
+        "reply": ("Writes a reply", "Schreibt eine Antwort"),
+        "agents": ("Works with helpers", "Helfer arbeiten mit"),
+        "compact": ("Squashes the conversation", "Presst das Gespräch zusammen"),
+        "background": ("Command runs in the background", "Befehl läuft im Hintergrund"),
     }),
-    ("Erfolge", {
-        "done": "Freudensprung", "passed": "Grüner Haken", "trophy": "Hebt den Pokal", "party": "Konfetti-Party",
-        "rocket": "Raketenstart",
+    (("Successes", "Erfolge"), {
+        "done": ("Jumps for joy", "Freudensprung"),
+        "passed": ("Green check mark", "Grüner Haken"),
+        "trophy": ("Lifts the trophy", "Hebt den Pokal"),
+        "party": ("Confetti party", "Konfetti-Party"),
+        "rocket": ("Rocket launch", "Raketenstart"),
     }),
-    ("Reaktionen", {
-        "click": "Winkt", "love": "Herzchen", "dance": "Tanzt", "dizzy": "Schwindelig", "carried": "Baumelt",
-        "wakeup": "Schreckt hoch",
+    (("Reactions", "Reaktionen"), {
+        "click": ("Waves", "Winkt"),
+        "love": ("Hearts", "Herzchen"),
+        "dance": ("Dances", "Tanzt"),
+        "dizzy": ("Dizzy", "Schwindelig"),
+        "carried": ("Dangles", "Baumelt"),
+        "wakeup": ("Wakes with a start", "Schreckt hoch"),
     }),
-    ("Warten und Pannen", {
-        "question": "Braucht deine Antwort", "waiting": "Sanduhr", "fishing": "Angelt einen Bug", "asleep": "Schläft",
-        "oops": "Etwas ging schief", "failed": "Helfer scheitert", "offline": "Keine Verbindung", "usage": "Limit erreicht",
+    (("Waiting and mishaps", "Warten und Pannen"), {
+        "question": ("Needs your answer", "Braucht deine Antwort"),
+        "waiting": ("Hourglass", "Sanduhr"),
+        "fishing": ("Fishes for a bug", "Angelt einen Bug"),
+        "asleep": ("Sleeps", "Schläft"),
+        "oops": ("Something went wrong", "Etwas ging schief"),
+        "failed": ("A helper fails", "Helfer scheitert"),
+        "offline": ("No connection", "Keine Verbindung"),
+        "usage": ("Usage limit reached", "Limit erreicht"),
     }),
-    ("Post", {
-        "letter-in": "Brief kommt an", "letter-out": "Brief geht raus", "plane": "Papierflieger", "screens": "Videoanruf",
+    (("Mail", "Post"), {
+        "letter-in": ("A letter arrives", "Brief kommt an"),
+        "letter-out": ("Sends a letter", "Brief geht raus"),
+        "plane": ("Paper plane", "Papierflieger"),
+        "screens": ("Video call", "Videoanruf"),
     }),
-    ("Ankommen", {f"arrive-{i}": label for i, label in enumerate((
-        "Klettert hoch", "Fällt herein", "Schaltet sich ein", "Kommt im Aufzug", "Taucht auf und winkt",
-        "Springt an der Feder", "Sprießt", "Baut sich auf", "Wird geliefert",
+    (("Arrivals", "Ankommen"), {f"arrive-{i}": label for i, label in enumerate((
+        ("Climbs up", "Klettert hoch"),
+        ("Drops in", "Fällt herein"),
+        ("Switches on", "Schaltet sich ein"),
+        ("Comes up in a lift", "Kommt im Aufzug"),
+        ("Pops up and waves", "Taucht auf und winkt"),
+        ("Springs up", "Springt an der Feder"),
+        ("Sprouts", "Sprießt"),
+        ("Builds up", "Baut sich auf"),
+        ("Is delivered", "Wird geliefert"),
     ))}),
-    ("Zeitvertreib", {f"idle-{i}": label for i, label in enumerate((
-        "Schaut sich um", "Schaut nach unten", "Gähnt", "Streckt sich", "Tippt mit dem Fuß", "Schaukelt", "Summt ein Lied",
-        "Winkt vor sich hin", "Trinkt Kaffee", "Liest ein Büchlein", "Trifft einen Schmetterling", "Setzt sich kurz",
-        "Geht spazieren", "Niest", "Balanciert", "Prellt einen Ball", "Lässt etwas wachsen", "Hört Musik",
-        "Fängt ein Blatt", "Versteckt sich", "Kratzt sich am Kopf", "Dreht sich um", "Macht eine Kaugummiblase", "Fegt",
+    (("Pastimes", "Zeitvertreib"), {f"idle-{i}": label for i, label in enumerate((
+        ("Looks around", "Schaut sich um"),
+        ("Looks down", "Schaut nach unten"),
+        ("Yawns", "Gähnt"),
+        ("Stretches", "Streckt sich"),
+        ("Taps his foot", "Tippt mit dem Fuß"),
+        ("Sways", "Schaukelt"),
+        ("Hums a tune", "Summt ein Lied"),
+        ("Waves to himself", "Winkt vor sich hin"),
+        ("Has a coffee", "Trinkt Kaffee"),
+        ("Reads a little book", "Liest ein Büchlein"),
+        ("Meets a butterfly", "Trifft einen Schmetterling"),
+        ("Sits down for a bit", "Setzt sich kurz"),
+        ("Goes for a stroll", "Geht spazieren"),
+        ("Sneezes", "Niest"),
+        ("Balances", "Balanciert"),
+        ("Bounces a ball", "Prellt einen Ball"),
+        ("Grows a sprout", "Lässt etwas wachsen"),
+        ("Listens to music", "Hört Musik"),
+        ("Catches a leaf", "Fängt ein Blatt"),
+        ("Hides", "Versteckt sich"),
+        ("Scratches his head", "Kratzt sich am Kopf"),
+        ("Turns round", "Dreht sich um"),
+        ("Blows a bubble", "Macht eine Kaugummiblase"),
+        ("Sweeps up", "Fegt"),
     ))}),
 ]
 YAWN = "idle-2"
@@ -112,6 +167,10 @@ IDLES = [*MENU[-1][1], "dance"]
 NOWHERE = QRegion(0, 0, 1, 1)  # leer hiesse fuer Qt: das ganze Fenster nimmt Klicks an
 # Wer wen unterbrechen darf
 EVERYDAY, MOMENT, USER, DRAG = range(4)
+
+
+def text(english: str, german: str) -> str:
+    return german if IS_GERMAN else english
 
 
 def alive(pid: int) -> bool:
@@ -961,10 +1020,11 @@ class ClawdOverlay(QWidget):
     def event(self, event):
         if event.type() == QEvent.Type.ToolTip:  # ueber dem Kopf statt mitten im Gesicht
             if not self.dragging and QApplication.activePopupWidget() is None:
-                wide = self.fontMetrics().horizontalAdvance(HELP) + 12
+                tip = text(*HELP)
+                wide = self.fontMetrics().horizontalAdvance(tip) + 12
                 x, box = round(self.feet[0] / self.devicePixelRatioF()), self.shown(self.layers).boundingRect()
                 y = box.top() - 36 if box.top() > 40 else box.bottom()
-                QToolTip.showText(self.mapToGlobal(QPoint(x - wide // 2, y)), HELP, self)
+                QToolTip.showText(self.mapToGlobal(QPoint(x - wide // 2, y)), tip, self)
             return True
         return super().event(event)
 
@@ -1086,27 +1146,28 @@ class ClawdOverlay(QWidget):
             return act
 
         now = round(self.zoom.target)
-        sizes = menu.addMenu(f"Größe ({now} px)")
-        for label, px in (
-            ("Klein", 80), ("Normal", 120), ("Mittel", 180), ("Groß", 260), ("Riesig", 360), ("Gigantisch", 600),
-            ("Kolossal", 1200), ("Titanisch", 2400), ("Maximal", round(self.biggest())),
+        sizes = menu.addMenu(f"{text('Size', 'Größe')} ({now} px)")
+        for english, german, px in (
+            ("Small", "Klein", 80), ("Normal", "Normal", 120), ("Medium", "Mittel", 180), ("Large", "Groß", 260),
+            ("Huge", "Riesig", 360), ("Gigantic", "Gigantisch", 600), ("Colossal", "Kolossal", 1200),
+            ("Titanic", "Titanisch", 2400), ("Maximum", "Maximal", round(self.biggest())),
         ):
             if px > self.biggest() + 1:
                 continue
-            act = add(sizes, f"{label} ({px} px)", lambda px=px: self.apply_size(px))
+            act = add(sizes, f"{text(english, german)} ({px} px)", lambda px=px: self.apply_size(px))
             act.setCheckable(True)
             act.setChecked(px == now)
         sizes.addSeparator()
-        add(sizes, "+25 px größer", lambda: self.apply_size(self.zoom.target + 25))
-        add(sizes, "-25 px kleiner", lambda: self.apply_size(self.zoom.target - 25))
+        add(sizes, text("+25 px larger", "+25 px größer"), lambda: self.apply_size(self.zoom.target + 25))
+        add(sizes, text("-25 px smaller", "-25 px kleiner"), lambda: self.apply_size(self.zoom.target - 25))
 
-        tests = menu.addMenu("Animation testen")
+        tests = menu.addMenu(text("Try an animation", "Animation testen"))
         for group, names in MENU:
-            sub = tests.addMenu(group)
+            sub = tests.addMenu(text(*group))
             for name, label in names.items():
-                add(sub, label, lambda name=name: self.play(name))
+                add(sub, text(*label), lambda name=name: self.play(name))
         menu.addSeparator()
-        add(menu, "Clawd beenden", lambda: self.play("bye"))
+        add(menu, text("Quit Clawd", "Clawd beenden"), lambda: self.play("bye"))
         menu.popup(pos)
 
     # ---- Ende ----

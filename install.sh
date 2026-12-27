@@ -96,6 +96,7 @@ cat > "$desktop" <<EOF
 Type=Application
 Name=Clawd Overlay
 Comment=An unofficial desktop companion for Claude Code
+Comment[de]=Inoffizielles Desktop-Maskottchen für Claude Code
 Exec=$bin/clawd-overlay
 Terminal=false
 Categories=Utility;

@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Uebersetzt Ereignisse aus Claude Code in das, was Clawd gerade tun soll. Aufruf: hook.py <Ereignis> < JSON"""
+"""Uebersetzt Ereignisse aus Claude Code in das, was Clawd gerade tun soll. Aufruf: hook.py <Ereignis> < JSON
+
+Laeuft mit dem `python3` des Systems, auch einem alten (ab 3.6). Darum hier keine neueren Schreibweisen.
+"""
 import json
 import os
 import random
@@ -7,8 +10,9 @@ import re
 import sys
 import time
 
-RUNTIME_DIR = os.environ.get("XDG_RUNTIME_DIR") or "/tmp"  # wie in overlay.py
-STATE_FILE = os.environ.get("CLAWD_STATE") or f"{RUNTIME_DIR}/clawd-overlay-state.json"
+RUNTIME_DIR = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+HERE = f"{RUNTIME_DIR}/clawd-overlay" if os.path.isdir(RUNTIME_DIR) else f"/tmp/clawd-overlay-{os.getuid()}"
+STATE_FILE = os.environ.get("CLAWD_STATE") or f"{HERE}/state.json"  # das liest overlay.py
 
 # Sekunden, ab denen etwas einen besonderen Moment wert ist
 LONG_TOOL = 60  # ein Befehl, der so lange lief und geklappt hat: gruener Haken
@@ -33,7 +37,7 @@ TESTS = re.compile(
 NEEDS_YOU = {"permission_prompt", "elicitation_dialog", "elicitation_url_dialog", "agent_needs_input"}
 
 
-def for_tool(tool: str) -> str | None:
+def for_tool(tool: str):
     if tool in ASKS:
         return "question"
     if tool in HELPERS:
@@ -51,7 +55,7 @@ def for_tool(tool: str) -> str | None:
     return next((kind for kind, known in KINDS if words & known), "thinking-again")
 
 
-def pick(event: str, data: dict, worked: float) -> str | None:
+def pick(event: str, data: dict, worked: float):
     """Was er tun soll; None = weitermachen wie bisher. `worked` ist, wie viele Sekunden der Auftrag schon laeuft."""
     tool = str(data.get("tool_name") or "")
     if data.get("agent_id") and event != "Notification":
@@ -110,6 +114,7 @@ def main():
     turns = {key: since for key, since in turns.items() if now - since < 86400}
     temp = f"{STATE_FILE}.{os.getpid()}"
     try:
+        os.makedirs(os.path.dirname(STATE_FILE), mode=0o700, exist_ok=True)
         with open(temp, "w", encoding="utf-8") as f:
             json.dump({"state": state, "event": event, "ts": now, "turns": turns}, f)
         os.replace(temp, STATE_FILE)

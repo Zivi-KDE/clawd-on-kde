@@ -21,18 +21,21 @@ from pathlib import Path
 os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")  # numpy startet sonst einen Thread je Kern
 
 import numpy as np
-from PyQt6.QtCore import QEvent, QLocale, QObject, QPoint, QPointF, QRect, QRectF, QSocketNotifier, Qt, QTimer, pyqtSlot
+from PyQt6.QtCore import (
+    QEvent, QFileSystemWatcher, QLocale, QObject, QPoint, QPointF, QRect, QRectF, QSize, QSizeF, QSocketNotifier, Qt, QTimer,
+    pyqtSlot,
+)
 from PyQt6.QtDBus import QDBus, QDBusConnection, QDBusMessage
 from PyQt6.QtGui import QAction, QColor, QImage, QLinearGradient, QPainter, QRegion
 from PyQt6.QtWidgets import QApplication, QMenu, QToolTip, QWidget
 
+import hook
 from clips import CRISP, FINE, Clip, Library
 
 BASE_DIR = Path(__file__).resolve().parent
 CLIPS_FILE = BASE_DIR / "assets" / "clips.bin.gz"
 CONFIG_FILE = BASE_DIR / "config.json"
-RUNTIME_DIR = os.environ.get("XDG_RUNTIME_DIR") or "/tmp"  # wie in hook.py
-STATE_FILE = Path(os.environ.get("CLAWD_STATE") or f"{RUNTIME_DIR}/clawd-overlay-state.json")
+STATE_FILE = Path(hook.STATE_FILE)
 TITLE = "Clawd Overlay"
 # Alle sichtbaren Texte stehen als Paar da: englisch, deutsch. Deutsch spricht er nur, wenn das System es auch tut.
 IS_GERMAN = next((name for name in QLocale.system().uiLanguages() if name in ("en", "de")), "en") == "de"
@@ -53,6 +56,7 @@ STAGE = 96  # Breite einer Szene
 FEET = 36  # Clawds Mitte darin
 FLOOR = 48  # Bodenhoehe
 ABOVE = 14  # Luft ueber der Szene, in der sich alles weich aufloest
+BREATH, BREATH_TIME = 0.6, 3.6  # so weit senkt er sich beim Atmen, und wie viele Sekunden ein Atemzug dauert
 FIGURE = (-16.0, -20.0, 16.0, 0.0)  # er selbst, wenn er dasteht, von den Fuessen aus: links, oben, rechts, unten
 
 # ---- Zeiten in Sekunden ----
@@ -65,6 +69,13 @@ ASLEEP_AFTER = 300
 STUCK_AFTER = 1800  # angeblich noch bei der Arbeit, aber ewig kein Ereignis mehr
 IMPATIENT_AFTER = 45
 ASKS_FOR = 60  # danach fragt er nur noch ab und zu: vielleicht laeuft der erlaubte Befehl ja laengst
+
+# ---- Bilder je Sekunde: sonst, und wenn er Strom spart. Immer so, dass es mit der Bildrate des Bildschirms aufgeht ----
+MOVES = (120, 60)  # Ziehen, Zoom, Uebergaenge
+PLAYS = (60, 30)  # eine Szene laeuft
+BREATHES = (30, 15)  # er steht nur da; hoechstens so viele, meist reichen weniger
+SLEEPS = (10, 5)
+SEEN = 0.25  # um so viele Geraetepixel muss sich etwas bewegen, damit sich ein neues Bild lohnt
 
 # ---- Was es gibt ----
 SEATS = 5  # verschiedene Computer, einer je Auftrag
@@ -185,9 +196,9 @@ def alive(pid: int) -> bool:
 
 def load_config() -> dict:
     try:
-        return {"size": 120, **json.loads(CONFIG_FILE.read_text(encoding="utf-8"))}
+        return dict(json.loads(CONFIG_FILE.read_text(encoding="utf-8")))
     except (OSError, ValueError, TypeError):
-        return {"size": 120}
+        return {}
 
 
 def save_config(cfg: dict):
@@ -238,15 +249,23 @@ class Act:
 
 
 class Mailbox(QObject):
-    """Hier kommt an, was KWin zu sagen hat."""
+    """Hier kommt an, was KWin und der Akku zu sagen haben. `subjects` nennt zu jedem Betreff, wen es angeht."""
 
-    def __init__(self, parent: QObject, deliver):
+    def __init__(self, parent: QObject, subjects: dict):
         super().__init__(parent)
-        self.deliver = deliver
+        self.subjects = subjects
 
     @pyqtSlot(str)
-    def placed(self, message: str):
-        self.deliver(message)
+    def told(self, message: str):
+        for subject, what in json.loads(message).items():
+            if subject in self.subjects:
+                self.subjects[subject](what)
+
+    @pyqtSlot(QDBusMessage)
+    def power(self, message: QDBusMessage):
+        changed = message.arguments()[1]
+        if "OnBattery" in changed:
+            self.subjects["battery"](changed["OnBattery"])
 
 
 class Shade:
@@ -294,6 +313,7 @@ class ClawdOverlay(QWidget):
         self.lib = Library(CLIPS_FILE)
         self.watch_pid = watch_pid
         self.cfg = load_config()
+        self.full = QSizeF(0, 0)  # der Bildschirm in Fensterpixeln, bei krummer Skalierung mit Nachkommastellen
         size = self.wanted_size()
 
         self.setWindowTitle(TITLE)
@@ -331,7 +351,7 @@ class ClawdOverlay(QWidget):
         self.mood, self.mood_since = "idle", 0.0  # was Claude zuletzt gemeldet hat
         self.event = ""  # und bei welchem Ereignis
         self.missed: str | None = None  # Arbeit, die schon wieder vorbei war, bevor sie zu sehen war
-        self.stamp = 0.0  # Aenderungszeit der Zustandsdatei
+        self.stamp: tuple | None = None  # woran man sieht, dass die Zustandsdatei neu ist
         self.stirred = now  # letzte Regung, fuers Einschlafen
         self.fun_at = math.inf
         self.recent: list[str] = []
@@ -343,6 +363,8 @@ class ClawdOverlay(QWidget):
         self.home: list = ["right", "bottom"]  # wo er steht: Pixel oder ein Rand, an dem er dann in jeder Groesse klebt
         self.feet, self.unit = (0.0, 0.0), 1.0  # wo und wie gross er gerade gezeichnet wird, in Geraetepixeln
         self.asked = 0.0  # wann KWin zuletzt die Flaeche zurechtgerueckt hat
+        self.has_moved_in = False  # auf einen anderen Bildschirm, und KWin hat noch nicht geantwortet
+        self.has_kwin = QApplication.platformName() == "wayland" and is_running("org.kde.KWin")
 
         # Maus
         self.press_at: QPointF | None = None
@@ -351,7 +373,11 @@ class ClawdOverlay(QWidget):
         self.clicks: list[float] = []
 
         # Bild
+        self.hertz = 60.0  # so viele Bilder je Sekunde zeigt sein Bildschirm
         self.due = 0.0  # wann das naechste Bild einer laufenden Szene faellig ist
+        self.cost = 0.0  # wie viele Sekunden ein Bild zuletzt gekostet hat
+        self.is_covered = False  # hinter einem Vollbildfenster
+        self.is_on_battery = False
         self.layers: list[tuple] = []
         self.alpha = 0.0
         self.look = self.drawn = None
@@ -363,7 +389,10 @@ class ClawdOverlay(QWidget):
         self.grip = size  # Groesse des Klickbereichs: schrumpft erst, wenn das Mausrad ruht
         self.wake_timer = QTimer(self, singleShot=True, timerType=Qt.TimerType.PreciseTimer, timeout=self.ask)
         self.save_timer = QTimer(self, singleShot=True, interval=500, timeout=self.settle)
-        self.poll_timer = QTimer(self, interval=100, timeout=self.poll)
+        self.beats = 0
+        self.poll_timer = QTimer(self, interval=1000, timeout=self.beat)
+        self.watcher = QFileSystemWatcher(self)
+        self.watcher.directoryChanged.connect(self.poll)
         self.screen_timer = QTimer(self, singleShot=True, interval=400, timeout=self.find_screen)
         self.resize(16, 16)  # erst winzig: So haelt die Leiste das Fenster nicht kurz fuer ein bildschirmfuellendes
         self.watch()
@@ -377,44 +406,65 @@ class ClawdOverlay(QWidget):
         """
         now = time.perf_counter()
         if not self.asked:
-            QDBusConnection.sessionBus().registerObject(
-                "/clawd", Mailbox(self, self.placed), QDBusConnection.RegisterOption.ExportAllSlots
-            )
+            self.mailbox = Mailbox(self, {"placed": self.placed, "covered": self.covered, "battery": self.powered})
+            QDBusConnection.sessionBus().registerObject("/clawd", self.mailbox, QDBusConnection.RegisterOption.ExportAllSlots)
+            self.watch_battery()
             app = QApplication.instance()
-            app.screenAdded.connect(self.screen_timer.start)
-            app.screenRemoved.connect(self.screen_timer.start)
+            app.screenAdded.connect(self.meet)
+            app.screenRemoved.connect(self.look_around)
+            for screen in app.screens():
+                self.meet(screen)
             self.find_screen()
-        if (self.size() != self.area.size() or self.work is None) and now - self.asked < 0.6:
+        if (self.size() != self.sheet() or self.work is None) and now - self.asked < 0.6:
             return False
-        if self.size() != self.area.size():
-            self.setFixedSize(self.area.size())
+        if self.size() != self.sheet():
+            self.setFixedSize(self.sheet())
         self.is_up = True
         self.home = self.places().get(self.screen_name) or self.corner()
         self.born = self.now = self.last = self.stirred = now
         self.act = self.staged("arrivals", MOMENT)
         self.make_room(at_once=True)
-        self.poll()
+        self.beat()
         self.poll_timer.start()
         self.aim()
         return True
 
+    def meet(self, screen):
+        """Ein Bildschirm, neu oder schon da: Auch Aufloesung, Skalierung und Bildrate koennen sich spaeter aendern."""
+        screen.geometryChanged.connect(self.look_around)
+        screen.refreshRateChanged.connect(self.look_around)
+        self.look_around()
+
+    def look_around(self, *_):
+        self.screen_timer.start()  # meist aendert sich mehreres auf einmal
+
     def find_screen(self):
         """Der Bildschirm, auf dem er zuletzt stand; gibt es den gerade nicht, der, auf dem das Fenster aufging."""
-        screens = {screen.name(): screen for screen in QApplication.screens()}
+        screens = {screen.name(): screen for screen in QApplication.screens() if not screen.geometry().isEmpty()}
+        if not screens:
+            return  # alle aus oder abgesteckt: dann wartet er, bis einer zurueckkommt
         known = [name for name in self.places() if name in screens]
-        screen = screens[known[-1]] if known else screens.get(self.screen_name) or self.screen()
-        if screen.geometry() != self.area or screen.name() != self.screen_name:
+        screen = screens[known[-1]] if known else screens.get(self.screen_name) or screens.get(self.screen().name())
+        screen = screen or next(iter(screens.values()))
+        if (screen.geometry(), screen.name(), hertz(screen)) != (self.area, self.screen_name, self.hertz):
             self.move_to(screen)
-            if self.is_up:
-                self.home = self.places().get(self.screen_name) or self.corner()
+            self.home = self.places().get(self.screen_name) or self.home
 
     def move_to(self, screen):
-        self.area, self.screen_name = screen.geometry(), screen.name()
-        self.zoom.target = min(self.wanted_size(), self.biggest())
-        self.grip = self.zoom.target
+        self.area, self.screen_name, self.hertz = screen.geometry(), screen.name(), hertz(screen)
+        self.full, self.has_moved_in = QSizeF(self.area.size()), True
+        self.fit()
+        self.anchor()
+
+    def fit(self):
+        """Nimmt die gemerkte Groesse an, soweit sie auf diesen Bildschirm passt."""
+        self.zoom.target = self.grip = min(self.wanted_size(), self.biggest())
         if not self.is_up:
             self.zoom.value = self.zoom.target
-        self.anchor()
+
+    def sheet(self) -> QSize:
+        """Wie gross die Flaeche sein muss, um den Bildschirm bis zum letzten Pixel zu bedecken."""
+        return QSize(math.ceil(self.full.width() - 0.01), math.ceil(self.full.height() - 0.01))
 
     def anchor(self, is_check: bool = False):
         """Legt die Flaeche genau auf den Bildschirm und haelt sie oben. Das darf unter KDE Wayland nur KWin.
@@ -424,36 +474,54 @@ class ClawdOverlay(QWidget):
         """
         self.asked = time.perf_counter()
         g = self.area
-        if self.size() != g.size():
+        if not is_check:
             self.setMinimumSize(1, 1)
             self.setMaximumSize(16777215, 16777215)
         focus = "" if self.is_up else """
-            const isHere = o => o.onAllDesktops || o.desktops.some(d => d.id === workspace.currentDesktop.id);
-            const last = workspace.stackingOrder.filter(
-                o => o !== w && o.normalWindow && o.wantsInput && !o.minimized && !o.keepAbove && isHere(o)).pop();
-            if (workspace.activeWindow === w && last) workspace.activeWindow = last;"""
+            const now = workspace.currentDesktop;
+            const isHere = o => o.onAllDesktops || (is6 ? o.desktops.some(d => d.id === now.id) : o.x11DesktopIds.includes(now));
+            const last = all.filter(o => o !== w && o.normalWindow && o.wantsInput && !o.minimized && !o.keepAbove && isHere(o))
+                .sort((a, b) => a.stackingOrder - b.stackingOrder).pop();
+            if (active === w && last) {
+                if (is6) workspace.activeWindow = last; else workspace.activeClient = last;
+            }"""
         is_asked = self.tell_kwin(f"""
             w.keepAbove = w.skipTaskbar = w.skipPager = w.skipSwitcher = true;
-            const off = {f"[w.x - {g.x()}, w.y - {g.y()}]" if is_check else "[0, 0]"};
-            w.frameGeometry = {{ x: {g.x()}, y: {g.y()}, width: {g.width()}, height: {g.height()} }};{focus}
-            const screen = workspace.screens.find(s => s.name === {json.dumps(self.screen_name)}) || w.output;
-            const a = workspace.clientArea(KWin.PlacementArea, screen, workspace.currentDesktop);
-            callDBus({json.dumps(QDBusConnection.sessionBus().baseService())}, "/clawd", "", "placed",
-                     JSON.stringify([...off, a.x - {g.x()}, a.y - {g.y()}, a.width, a.height]));""")
+            const area = (which, screen) => workspace.clientArea(which, screen, workspace.currentDesktop);
+            const isMine = i => area(KWin.ScreenArea, i).x === {g.x()} && area(KWin.ScreenArea, i).y === {g.y()};
+            const screen = is6 ? workspace.screens.find(s => s.name === {json.dumps(self.screen_name)}) || w.output
+                : [...Array(workspace.numScreens).keys()].find(isMine) || 0;
+            const full = area(KWin.FullScreenArea, screen), work = area(KWin.PlacementArea, screen);
+            const off = {"[w.frameGeometry.x - full.x, w.frameGeometry.y - full.y]" if is_check else "[0, 0]"};
+            w.frameGeometry = {{
+                x: full.x, y: full.y, width: Math.ceil(full.width - 0.01), height: Math.ceil(full.height - 0.01),
+            }};{focus}
+            tell({{ placed: [
+                ...off, work.x - full.x, work.y - full.y, work.width, work.height, full.width, full.height,
+            ] }});""")
         if not is_asked:
             self.setGeometry(g)
             self.work = QRectF(self.screen().availableGeometry().translated(-g.topLeft()))
 
-    def placed(self, message: str):
-        """KWin antwortet auf anchor(): wie weit die Flaeche daneben lag, und wo neben der Leiste Platz ist."""
-        x, y, *work = json.loads(message)
-        self.work = QRectF(*work)
-        if self.is_up and (x or y):  # jemand hat ihn mit Meta und Maus samt der ganzen Flaeche verschoben
+    def placed(self, numbers: list):
+        """KWin antwortet auf anchor(): wie weit die Flaeche daneben lag, wo neben der Leiste Platz ist, und die genaue Groesse."""
+        x, y, *work, wide, tall = numbers
+        self.work, self.full = QRectF(*work), QSizeF(wide, tall)
+        if self.size() == self.sheet():
+            self.setFixedSize(self.size())
+        if self.has_moved_in:
+            self.has_moved_in = False
+            self.fit()
+            if self.is_up and not self.dragging and self.screen_name not in self.places():
+                self.home = self.corner()
+        elif self.is_up and max(abs(x), abs(y)) >= 1:  # jemand hat ihn mit Meta und Maus samt der ganzen Flaeche verschoben
             dpr = self.devicePixelRatioF()
             self.put_down(self.feet[0] / dpr + x, self.feet[1] / dpr + y)
+        self.aim()
+        self.ask()
 
     def resizeEvent(self, _):
-        if self.size() == self.area.size():
+        if self.size() == self.sheet():
             self.setFixedSize(self.size())  # sonst koennte KWin die Flaeche kacheln oder maximieren
         self.aim()
         self.ask()
@@ -462,27 +530,72 @@ class ClawdOverlay(QWidget):
         """Laesst KWin einmal etwas mit genau diesem Fenster `w` tun; an seinen Einstellungen aendert das nichts.
 
         Das Skript wird sofort wieder entladen: KWin nummeriert Skripte nach ihrer Anzahl, und eine Luecke darin
-        wuerde spaeter das falsche starten.
+        wuerde spaeter das falsche starten. Plasma 5 kennt fast alles auch, nennt es aber anders.
         """
-        if QApplication.platformName() != "wayland" or "KDE" not in os.environ.get("XDG_CURRENT_DESKTOP", ""):
+        if not self.has_kwin:
             return False
 
-        def call(path: str, interface: str, method: str, *args) -> list:
+        def call(path: str, interface: str, method: str, *args) -> list | None:
             message = QDBusMessage.createMethodCall("org.kde.KWin", path, interface, method)
             message.setArguments(list(args))
-            return QDBusConnection.sessionBus().call(message, QDBus.CallMode.Block, 1000).arguments()
+            answer = QDBusConnection.sessionBus().call(message, QDBus.CallMode.Block, 1000)
+            return None if answer.type() == QDBusMessage.MessageType.ErrorMessage else answer.arguments()
 
-        mine = f"w.pid === {os.getpid()} && w.caption === {json.dumps(TITLE)}"
+        script = f"""
+            const is6 = "windowList" in workspace, all = is6 ? workspace.windowList() : workspace.clientList();
+            const active = is6 ? workspace.activeWindow : workspace.activeClient;
+            const me = {json.dumps(QDBusConnection.sessionBus().baseService())};
+            const tell = message => callDBus(me, "/clawd", "", "told", JSON.stringify(message));
+            for (const w of all) if (w.pid === {os.getpid()} && w.caption === {json.dumps(TITLE)}) {{{what}
+            }}"""
         name = f"clawd-overlay-{os.getpid()}"
         with tempfile.NamedTemporaryFile("w", suffix=".js") as f:
-            f.write(f"for (const w of workspace.windowList()) if ({mine}) {{{what}\n}}")
+            f.write(script)
             f.flush()
             number = (call("/Scripting", "org.kde.kwin.Scripting", "loadScript", f.name, name) or [-1])[0]
             if not isinstance(number, int) or number < 0:
                 return False
-            call(f"/Scripting/Script{number}", "org.kde.kwin.Script", "run")
+            if call(f"/Scripting/Script{number}", "org.kde.kwin.Script", "run") is None:
+                call(f"/{number}", "org.kde.kwin.Script", "run")  # Plasma 5
             call("/Scripting", "org.kde.kwin.Scripting", "unloadScript", name)
         return True
+
+    # ---- Strom sparen ----
+
+    def watch_battery(self):
+        """Im Akkubetrieb spart er von selbst."""
+        power, bus = ("org.freedesktop.UPower", "/org/freedesktop/UPower"), QDBusConnection.systemBus()
+        question = QDBusMessage.createMethodCall(*power, "org.freedesktop.DBus.Properties", "Get")
+        question.setArguments(["org.freedesktop.UPower", "OnBattery"])
+        self.is_on_battery = bus.call(question, QDBus.CallMode.Block, 300).arguments() == [True]
+        bus.connect(*power, "org.freedesktop.DBus.Properties", "PropertiesChanged", self.mailbox.power)
+
+    def powered(self, is_on_battery: bool):
+        self.is_on_battery = is_on_battery
+
+    def is_thrifty(self) -> bool:
+        return self.is_on_battery or bool(self.cfg.get("saver"))
+
+    def covered(self, is_covered: bool):
+        """Hinter einem Vollbildfenster, etwa einem Spiel oder Film, sieht ihn niemand: Dann zeichnet er auch nichts."""
+        self.is_covered = is_covered
+        if not is_covered:
+            self.ask()
+
+    def beat(self):
+        """Einmal je Sekunde: Gibt es Claude noch? Ist etwas untergegangen? Sieht ihn ueberhaupt jemand?"""
+        if self.watch_pid is not None and not alive(self.watch_pid):
+            return self.leave()
+        self.poll()
+        if not self.windowHandle().isExposed():
+            return
+        self.beats += 1
+        if self.is_covered or self.beats % 3 == 0:
+            self.tell_kwin("""
+                const isThere = active && (is6 ? active.output === w.output : active.screen === w.screen);
+                tell({ covered: !!isThere && active !== w && active.fullScreen });""")
+        if time.perf_counter() - self.last > 0.6:
+            self.tick()  # nach Bildschirm-Standby oder Sperre vergisst Qt die Bitte um das naechste Bild
 
     # ---- Platz ----
 
@@ -506,7 +619,7 @@ class ClawdOverlay(QWidget):
 
     def put_down(self, x: float, y: float):
         """Setzt ihn ab und merkt sich den Platz. Knapp am Rand abgesetzt, rutscht er buendig daran und bleibt dort kleben."""
-        unit, wide, tall = self.zoom.target * UNIT, self.width(), self.height()
+        unit, wide, tall = self.zoom.target * UNIT, self.full.width(), self.full.height()
         left, top, right, _ = (edge * unit for edge in FIGURE)
         self.home = [
             "left" if x + left < MAGNET else "right" if x + right > wide - MAGNET else round(x),
@@ -522,7 +635,7 @@ class ClawdOverlay(QWidget):
     def room(self) -> tuple[int, int]:
         """Der Bildschirm in Geraetepixeln."""
         dpr = self.devicePixelRatioF()
-        return round(self.width() * dpr), round(self.height() * dpr)
+        return round(self.full.width() * dpr), round(self.full.height() * dpr)
 
     def scaled(self, reach, size: float | None = None) -> tuple[float, float]:
         """Geraetepixel je Clawd-Pixel, waagerecht und senkrecht; ohne `size` so, wie er gerade ist.
@@ -611,12 +724,14 @@ class ClawdOverlay(QWidget):
         return self.hits[key]
 
     def wanted_size(self) -> float:
-        return float(max(MIN_SIZE, min(MAX_SIZE, self.cfg["size"])))
+        """Die gemerkte Groesse, beim allerersten Mal eine, die zum Bildschirm passt."""
+        size = self.cfg.get("size")
+        return float(max(MIN_SIZE, min(MAX_SIZE, size if isinstance(size, (int, float)) else self.full.height() / 5)))
 
     def biggest(self) -> float:
         """So gross, dass er selbst gerade noch ganz auf den Bildschirm passt."""
         left, top, right, low = FIGURE
-        return min(float(MAX_SIZE), self.area.height() / ((low - top) * UNIT), self.area.width() / ((right - left) * UNIT))
+        return min(float(MAX_SIZE), self.full.height() / ((low - top) * UNIT), self.full.width() / ((right - left) * UNIT))
 
     # ---- Takt ----
 
@@ -630,6 +745,8 @@ class ClawdOverlay(QWidget):
         if event.type() == QEvent.Type.UpdateRequest:
             self.tick()
             return True
+        if event.type() == QEvent.Type.Expose and self.is_up:
+            self.ask()  # wieder zu sehen: Bildschirm an, entsperrt oder zurueck auf dieser Arbeitsflaeche
         return super().eventFilter(thing, event)
 
     def showEvent(self, event):
@@ -648,6 +765,8 @@ class ClawdOverlay(QWidget):
                 return self.ask()
             if not self.begin():
                 return self.wake_timer.start(5)
+        if self.is_covered or not self.windowHandle().isExposed():
+            return  # niemand sieht ihn; geweckt wird er von covered() oder einem Expose-Ereignis
         now = time.perf_counter()
         dt, self.last, self.now = min(0.05, now - self.last), now, now
         self.direct()
@@ -658,14 +777,27 @@ class ClawdOverlay(QWidget):
         if is_new:
             area = self.changes()
             self.drawn = self.look
-            is_new = not area.isEmpty()  # ohne sichtbare Aenderung kaeme auch kein Takt zurueck
+            is_new = not area.isEmpty()
             if is_new:
                 self.repaint(area)
-        if not self.windowHandle().isExposed():
-            wait = 0.25
+                self.cost += 0.1 * (time.perf_counter() - now - self.cost)
+        if not is_new:  # ohne neues Bild kommt vom Bildschirm auch kein Takt zurueck
+            wait = max(wait, 1 / self.hertz)
+        wait -= time.perf_counter() - now
         if is_new and wait <= 0.002:
             return self.ask()
         self.wake_timer.start(max(1, round(min(wait, 0.25) * 1000)))
+
+    def rhythm(self, goals: tuple[int, int], share: float = 2) -> float:
+        """Wann das naechste Bild dran ist: genau jedes n-te des Bildschirms, gezaehlt ab dem letzten, damit nichts wegdriftet.
+
+        Auf einem schwachen Rechner werden es weniger: Ein Bild darf nur ein `share`-tel der Zeit bis zum naechsten kosten.
+        """
+        every = max(1, round(self.hertz / goals[self.is_thrifty()]), math.ceil(self.hertz * self.cost * share))
+        if every == 1:
+            return 0.0
+        self.due = (self.due if abs(self.now - self.due) < 0.005 else self.now) + every / self.hertz
+        return self.due - self.now
 
     # ---- Handlung ----
 
@@ -755,15 +887,16 @@ class ClawdOverlay(QWidget):
             self.recent = [pick, *self.recent][:14]
             self.switch(pick)
 
-    def poll(self):
-        """Liest zehnmal je Sekunde, was Claude gerade macht."""
-        if self.watch_pid is not None and not alive(self.watch_pid):
-            return self.leave()
-        if time.perf_counter() - self.last > 0.4:
-            self.tick()  # nach Bildschirm-Standby oder Sperre vergisst Qt die Bitte um das naechste Bild
-        first = self.stamp == 0
+    def poll(self, *_):
+        """Liest, was Claude gerade macht: sobald sich die Datei aendert, und zur Sicherheit bei jedem beat()."""
+        if not self.is_up:
+            return
+        if not self.watcher.directories() and STATE_FILE.parent.is_dir():
+            self.watcher.addPath(str(STATE_FILE.parent))
+        first = self.stamp is None
         try:
-            stamp = STATE_FILE.stat().st_mtime
+            info = STATE_FILE.stat()
+            stamp = info.st_mtime_ns, info.st_ino
             if stamp == self.stamp:
                 return
             data = json.loads(STATE_FILE.read_text(encoding="utf-8"))
@@ -813,7 +946,7 @@ class ClawdOverlay(QWidget):
         if t > self.blink_at + 0.16:
             self.blink_at = t + (0.2 if random.random() < 0.18 else random.uniform(2.6, 6.5))
         shut = max(0.0, 1 - abs((t - self.blink_at) / 0.08 - 1)) if t > self.blink_at else 0.0
-        give = 0.6 * (0.5 - 0.5 * math.cos(t * 2 * math.pi / 3.6))
+        give = BREATH * (0.5 - 0.5 * math.cos(t * 2 * math.pi / BREATH_TIME))
         arm = 36 + 0.6 * give
         parts = [(24 + q, 43, 26 + q, 48) for q in (2, 6, 16, 20)]
         parts += [(20, arm, 25, arm + 4), (47, arm, 52, arm + 4), (24, 28 + give, 48, 44)]
@@ -826,7 +959,7 @@ class ClawdOverlay(QWidget):
         return edges * FINE, self.lib.standing
 
     def compose(self) -> float:
-        """Legt fest, was gezeichnet wird. Antwortet, wie viele Sekunden sich daran nichts aendert."""
+        """Legt fest, was gezeichnet wird. Antwortet, in wie vielen Sekunden das naechste Bild dran ist."""
         now, act = self.now, self.act
         if act.clip is not None and act.clip.soft and self.before is None:
             turns = self.lib.at(act.clip, now - act.since)[2]
@@ -868,34 +1001,35 @@ class ClawdOverlay(QWidget):
         self.layers = [(*layer, self.shade(layer)) for layer in layers]
 
         moves = old is not None or self.dragging or 0 < alpha < 1 or not all(s.rests for s in self.springs)
-        if moves:  # Ziehen, Zoom, Hover, Uebergaenge: jedes Bild, das der Bildschirm zeigen kann
+        if moves:
             self.look = now
-            return 0.0
-        if still <= 0:  # eine Szene laeuft: etwa 60 Bilder je Sekunde, in aller Ruhe atmen geht mit 30
+            return self.rhythm(MOVES, 0)  # nur kurz, da darf es kosten, was es will
+        if still <= 0:
             self.look = now
-            rests = act.name == "asleep" or (act.clip is None and self.blink_at > now > self.stirred + 10)
-            rate = self.screen().refreshRate()
-            every = max(1, round(rate / (30 if rests else 60)))
-            if every == 1:
-                return 0.0
-            # Genau jedes zweite oder dritte Bild des Bildschirms: gezaehlt ab dem letzten, damit nichts wegdriftet.
-            self.due = (self.due if abs(now - self.due) < 0.005 else now) + every / rate
-            return max(0.003, self.due - time.perf_counter())
+            if act.clip is None and self.blink_at > now:  # er atmet: das naechste Bild, sobald man es sieht, oder zum Blinzeln
+                speed = BREATH * math.pi / BREATH_TIME * abs(math.sin(now * 2 * math.pi / BREATH_TIME)) * spot[3]
+                return min(max(self.rhythm(BREATHES), SEEN / max(1.0, speed)), self.blink_at - now)
+            return self.rhythm(SLEEPS if act.name == "asleep" else PLAYS)
         self.look = (act.clip.name, self.lib.at(act.clip, now - act.since)[0], alpha, spot, id(self.layers[0][-1]))
         return min(still, 0.03) if self.is_shade_late else still
 
     def changes(self) -> QRegion:
         """Was neu gezeichnet werden muss. Laeuft nur eine Szene weiter, reicht, was sich darin bewegt."""
-        now, last, self.last_shown = (self.layers, self.alpha), self.last_shown, (self.layers, self.alpha)
+        now, last = (self.layers, self.alpha), self.last_shown
         if last is not None and last[1] == now[1] and len(now[0]) == len(last[0]) == 1:
             ((edges, colors), *how, shade), ((old, was), *before, faded) = now[0][0], last[0][0]
             if how == before and (colors is was or np.array_equal(colors, was)) and shade.glow == faded.glow:
-                moved = (edges != old).any(axis=1)
+                far = np.abs(edges - old)
+                if self.look == self.now and far.max(initial=0) * how[2][3] < SEEN * FINE:
+                    return QRegion()  # so wenig sieht niemand; last_shown bleibt, damit es sich aufsummiert
+                self.last_shown = now
+                moved = far.any(axis=1)
                 area = self.trails(edges[moved], old[moved], how[2])
                 if shade is not faded:  # ein neuer Schatten unterscheidet sich nur rund um das, was sich seither bewegt hat
                     moved = (shade.edges != faded.edges).any(axis=1)
                     area += self.around(np.concatenate((shade.edges[moved], faded.edges[moved])), how[1], how[2])
                 return area
+        self.last_shown = now
         return self.shown(now[0]) + (self.shown(last[0]) if last is not None else QRegion())
 
     def shown(self, layers) -> QRegion:
@@ -1000,7 +1134,8 @@ class ClawdOverlay(QWidget):
         fine = 1 if sy < 12 else 2 if sy < 24 else 4
         key = (np.rint(edges / 8).tobytes(), round(down * 4), glow, fine)  # winzige Bewegungen aendern am Schatten nichts
         shade = self.shadows.get(len(colors))
-        if shade is None or (shade.key != key and not 0 <= self.now - shade.since < 0.03):  # und 30-mal je Sekunde reicht
+        often = 0.25 if self.act.name == "asleep" else 0.03  # und 30-mal je Sekunde reicht
+        if shade is None or (shade.key != key and not 0 <= self.now - shade.since < often):
             if len(self.shadows) > 7:
                 self.shadows.clear()
             shade = self.shadows[len(colors)] = Shade(self.lib, (edges, colors), down, glow / 16, fine)
@@ -1161,6 +1296,14 @@ class ClawdOverlay(QWidget):
         add(sizes, text("+25 px larger", "+25 px größer"), lambda: self.apply_size(self.zoom.target + 25))
         add(sizes, text("-25 px smaller", "-25 px kleiner"), lambda: self.apply_size(self.zoom.target - 25))
 
+        def save_power():
+            self.cfg["saver"] = not self.cfg.get("saver")
+            save_config(self.cfg)
+
+        act = add(menu, text("Save power (always on battery)", "Strom sparen (im Akkubetrieb immer)"), save_power)
+        act.setCheckable(True)
+        act.setChecked(self.is_thrifty())
+
         tests = menu.addMenu(text("Try an animation", "Animation testen"))
         for group, names in MENU:
             sub = tests.addMenu(text(*group))
@@ -1203,6 +1346,19 @@ class ClawdOverlay(QWidget):
         leave_process_list()
         QTimer.singleShot(int(FADE_OUT * 1000) + 30, lambda: QApplication.exit(0))
         self.ask()
+
+
+def is_running(service: str) -> bool:
+    """Ob es ein Programm auf dem D-Bus gibt."""
+    bus = QDBusConnection.sessionBus().interface()
+    answer = bus.isServiceRegistered(service) if bus is not None else None
+    return answer is not None and answer.isValid() and answer.value()
+
+
+def hertz(screen) -> float:
+    """Wie viele Bilder je Sekunde ein Bildschirm zeigt. Manche melden 0."""
+    rate = screen.refreshRate()
+    return rate if rate >= 20 else 60.0
 
 
 def big(edges: np.ndarray) -> np.ndarray:
@@ -1280,11 +1436,27 @@ def fail(*error):
     os._exit(1)
 
 
+def has_wayland() -> bool:
+    """Per SSH oder in einem alten tmux gibt es keinen Bildschirm, und Qt wuerde mit einem Absturzbericht abbrechen."""
+    try:
+        with socket.socket(socket.AF_UNIX) as s:
+            s.connect(os.path.join(os.environ.get("XDG_RUNTIME_DIR", ""), os.environ["WAYLAND_DISPLAY"]))
+    except (KeyError, OSError):
+        return False
+    return True
+
+
 def main():
     sys.excepthook = fail
     parser = argparse.ArgumentParser()
     parser.add_argument("--watch-pid", type=int, default=None)
     args, qt_args = parser.parse_known_args()
+    if not has_wayland():
+        sys.exit("Clawd needs a Wayland session (KDE Plasma), and there is none here.")
+    os.environ["QT_QPA_PLATFORM"] = "wayland"
+    # Was andere Programme passend machen soll, verschoebe hier alles oder mischte ein zweites Qt hinein.
+    for name in ("QT_SCALE_FACTOR", "QT_SCREEN_SCALE_FACTORS", "QT_FONT_DPI", "QT_PLUGIN_PATH", "QT_QPA_PLATFORM_PLUGIN_PATH"):
+        os.environ.pop(name, None)
     app = QApplication([sys.argv[0], *qt_args])
     app.setQuitOnLastWindowClosed(False)  # sonst beendet ihn ein geschlossenes Menue
     overlay = ClawdOverlay(watch_pid=args.watch_pid)

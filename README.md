@@ -13,11 +13,15 @@ your windows, acts out what Claude is doing, and leaves when you quit `claude`.
 
 - **Follows Claude Code.** Hooks tell him when Claude thinks, edits, runs a command, needs you or is done. There are 66
   animations, all of them in the right-click menu too.
-- **Smooth.** Movements and transitions run at your screen's refresh rate, measured at 100 fps on a 100 Hz monitor.
+- **Smooth on any monitor.** Movements and transitions follow the refresh rate of the screen he is on, measured at 100 fps
+  on a 100 Hz monitor. Above 175 Hz he draws every second or third frame.
 - **Sharp at any size.** He is drawn from shapes, not scaled images. Scroll to zoom from tiny up to the full height of your
   screen.
-- **Never leaves the screen.** At any size he stops exactly at the edge: 0 px over, 0 px gap, in every corner. That
-  includes screens with fractional scaling.
+- **Never leaves the screen.** At any size he stops exactly at the edge: 0 px over, 0 px gap, in every corner. That holds
+  for fractional scaling too, and when you change the resolution or plug in a monitor while he is there.
+- **Easy on the battery.** Standing around takes 1 to 2 % of one CPU core. While the screen is off or locked, or a
+  fullscreen window covers him, he draws nothing at all. On battery he halves his frame rate, and **Save power** in his menu
+  does that all the time.
 - **Remembers his place.** Size and position are kept, the position separately for each monitor.
 - **Stays out of the way.** Clicks next to him reach the window below. He takes no keyboard focus and no taskbar entry.
 - **Comes and goes with `claude`.** He leaves when Claude Code exits, crashes or its terminal is closed.
@@ -26,12 +30,14 @@ your windows, acts out what Claude is doing, and leaves when you quit `claude`.
 
 ## Requirements
 
-- KDE Plasma 6 on Wayland (tested with KWin 6.8 on Bazzite)
+- KDE Plasma on Wayland: version 6, or 5.27
 - Claude Code 2.1.335 or newer
-- Python 3.11 or newer
+- Python 3.11 or newer, or [uv](https://docs.astral.sh/uv/), which brings its own
+- An x86_64 or arm64 computer
 
-PyQt6 and numpy are installed for you, into a virtual environment of their own. If you have
-[uv](https://docs.astral.sh/uv/), the installer uses it, otherwise pip.
+Tested with KWin 5.27, 6.3 and 6.8, the installer with bash, zsh and fish on Arch, Bazzite, Debian, Fedora, openSUSE and
+Ubuntu. If something is missing, it says so before it changes anything. PyQt6 and numpy go into a virtual environment of
+their own.
 
 ## Install
 
@@ -52,11 +58,11 @@ Then open a new terminal and run `claude`. No root needed.
 | The app with its virtual environment | `~/.local/share/clawd-overlay` |
 | The commands `clawd-overlay` and `claude-with-clawd` | `~/.local/bin` |
 | A menu entry | `~/.local/share/applications` |
-| Ten hooks. Your own hooks and settings stay, and a backup is saved next to the file | `~/.claude/settings.json` |
-| An alias, so that `claude` brings Clawd along | `~/.bashrc` and `~/.zshrc`, if they exist |
+| Ten hooks. Your own hooks and settings stay, and a backup is saved next to the file | `~/.claude/settings.json`, or in `$CLAUDE_CONFIG_DIR` |
+| An alias, so that `claude` brings Clawd along. An alias of your own stays, then you are told what to do | `~/.bashrc`, `~/.zshrc` or `~/.config/fish/conf.d/clawd-overlay.fish`, for the shells you use |
 
-`--no-hooks` and `--no-alias` skip the last two. In other shells, such as fish, point an alias for `claude` to
-`~/.local/bin/claude-with-clawd` yourself.
+`--no-hooks` and `--no-alias` skip the last two. In other shells, let `claude` run `~/.local/bin/claude-with-clawd`
+yourself.
 
 </details>
 
@@ -70,7 +76,7 @@ Then open a new terminal and run `claude`. No root needed.
 | --- | --- |
 | Drag | Moves, to other monitors too. Close to an edge he snaps to it |
 | Scroll | Grows or shrinks |
-| Right-click | Opens his menu: sizes, all animations, quit |
+| Right-click | Opens his menu: sizes, saving power, all animations, quit |
 | Click, double-click, five quick clicks | Waves, sends hearts, gets dizzy |
 
 `clawd-overlay` starts him without Claude Code.
@@ -96,7 +102,7 @@ Then open a new terminal and run `claude`. No root needed.
 ## How it works
 
 Claude Code calls `hook.py` on each event. The script picks a scene and writes its name to a small file in
-`$XDG_RUNTIME_DIR`, which `overlay.py` checks ten times a second.
+`$XDG_RUNTIME_DIR/clawd-overlay`, and `overlay.py` notices right away.
 
 Wayland does not let a window choose its own position. So the overlay is one transparent, click-through surface the size of
 the screen, and Clawd moves around on it. A short KWin script puts that surface in place and keeps it on top. It is
@@ -108,13 +114,15 @@ scene, the event, the session ID and the time.
 
 ## Good to know
 
-- **KDE Plasma on Wayland only.** On other desktops he may not stay on top or end up in the wrong place.
+- **KDE Plasma on Wayland only.** In an X11 session he does not start. On other desktops he may not stay on top or end up
+  in the wrong place.
 - **The menu is in English or German,** depending on your system language. The code comments are in German.
 - **There is one Clawd at a time.** With several sessions he shows whatever happened last, and leaves with the session
   that brought him.
-- **He needs some CPU.** At size 500 in his menu it is 6 to 8 % of one core, at full screen height 18 to 32 %
-  (3440×1440, 100 Hz), with about 120 MB of memory.
-- **He is missing?** Look into `$XDG_RUNTIME_DIR/clawd-overlay.log`.
+- **He needs some CPU when Claude works.** At size 500 in his menu it is 6 to 9 % of one core, at full screen height 20 to
+  30 % (3440×1440). On a slow computer he draws fewer frames instead of taking more. Memory: about 120 MB, more on 4K.
+- **He is missing?** Look into `$XDG_RUNTIME_DIR/clawd-overlay/overlay.log`. After a system upgrade that brought a new
+  Python, run `./install.sh` again.
 
 ## Make your own animation
 

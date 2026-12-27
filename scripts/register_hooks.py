@@ -1,17 +1,21 @@
 #!/usr/bin/env python3
-"""Adds Clawd's hooks to ~/.claude/settings.json, or removes them again. Everything else in that file stays as it is.
+"""Adds Clawd's hooks to Claude Code's settings.json, or removes them again. Everything else in that file stays as it is.
 
 Usage: register_hooks.py add|remove
 """
 import json
+import os
 import shutil
 import sys
 import time
 from pathlib import Path
 
-SETTINGS = (Path.home() / ".claude" / "settings.json").resolve()  # a symlink into your dotfiles stays one
+CLAUDE = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
+SETTINGS = (CLAUDE / "settings.json").resolve()  # a symlink into your dotfiles stays one
 MARK = "clawd-overlay/hook.py"
-COMMAND = 'python3 "$HOME/.local/share/clawd-overlay/hook.py" {event}'
+APP = "$HOME/.local/share/clawd-overlay"
+PYTHON = "python3" if shutil.which("python3") else f'"{APP}/.venv/bin/python"'  # any version will do for the hook
+COMMAND = f'{PYTHON} "{APP}/hook.py" {{event}}'
 # Event -> matcher (None where Claude Code has none)
 EVENTS = {
     "SessionStart": None,

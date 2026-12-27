@@ -1,15 +1,33 @@
 #!/bin/sh
 # Runs Claude Code with Clawd on screen. This process becomes claude, and Clawd watches it:
 # he leaves when claude exits, crashes, or its terminal is closed.
+
+# Some installations are not in the PATH but only have a shell alias, which nobody knows here.
+for claude in "$(command -v claude)" "$HOME/.local/bin/claude" "$HOME/.claude/local/claude"; do
+  if [ -f "$claude" ] && [ -x "$claude" ]; then break; fi
+  claude=
+done
+if [ -z "$claude" ]; then
+  echo "claude-with-clawd: Claude Code was not found. Add the folder it is in to your PATH." >&2
+  exit 127
+fi
+
 show=yes
-case "${1:-}" in
-  --version|-v|--help|-h|plugin|mcp|config|update|doctor) show=no ;;
+[ -n "${WAYLAND_DISPLAY:-}" ] || show=no # over SSH or on a text console there is no screen for him
+case "${1:-}" in # these print something and are done
+  accept-program|auth|auto-mode|config|doctor|gateway|import|install|kill|logs|mcp|plugin|plugins|purge|respawn) show=no ;;
+  rm|setup-token|stop|ultrareview|update|upgrade) show=no ;;
 esac
 for arg in "$@"; do
-  case "$arg" in -p|--print) show=no ;; esac
+  case "$arg" in -h|--help|-v|--version|-p|--print|--bg|--background) show=no ;; esac
 done
-if [ "$show" = yes ] && ! pgrep -f '/clawd-overlay/overlay.py' >/dev/null 2>&1; then
-  setsid "$HOME/.local/bin/clawd-overlay" --watch-pid "$$" \
-    </dev/null >"${XDG_RUNTIME_DIR:-/tmp}/clawd-overlay.log" 2>&1 &
+
+me="$(id -u)"
+if [ "$show" = yes ] && ! pgrep -u "$me" -f '/clawd-overlay/overlay.py' >/dev/null 2>&1; then
+  run="${XDG_RUNTIME_DIR:-/run/user/$me}"
+  if [ -d "$run" ]; then run="$run/clawd-overlay"; else run="/tmp/clawd-overlay-$me"; fi
+  log="$run/overlay.log"
+  mkdir -p -m 700 "$run" 2>/dev/null || log=/dev/null
+  setsid "$HOME/.local/bin/clawd-overlay" --watch-pid "$$" </dev/null >"$log" 2>&1 &
 fi
-exec claude "$@"
+exec "$claude" "$@"

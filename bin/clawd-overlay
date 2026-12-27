@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# Starts Clawd. With --watch-pid PID he leaves as soon as that process ends.
+app="$HOME/.local/share/clawd-overlay"
+exec "$app/.venv/bin/python" "$app/overlay.py" "$@"

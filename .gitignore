@@ -1,0 +1,15 @@
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+
+# Personal settings, written at runtime
+config.json
+
+# Leftovers
+backup-*/
+*.log
+*.tmp
+*.bak*
+node_modules/
+.DS_Store

@@ -1,0 +1,15 @@
+#!/bin/sh
+# Runs Claude Code with Clawd on screen. This process becomes claude, and Clawd watches it:
+# he leaves when claude exits, crashes, or its terminal is closed.
+show=yes
+case "${1:-}" in
+  --version|-v|--help|-h|plugin|mcp|config|update|doctor) show=no ;;
+esac
+for arg in "$@"; do
+  case "$arg" in -p|--print) show=no ;; esac
+done
+if [ "$show" = yes ] && ! pgrep -f '/clawd-overlay/overlay.py' >/dev/null 2>&1; then
+  setsid "$HOME/.local/bin/clawd-overlay" --watch-pid "$$" \
+    </dev/null >"${XDG_RUNTIME_DIR:-/tmp}/clawd-overlay.log" 2>&1 &
+fi
+exec claude "$@"
